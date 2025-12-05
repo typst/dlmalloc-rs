@@ -17,6 +17,8 @@
 #![cfg_attr(target_arch = "wasm64", feature(simd_wasm64))]
 
 use core::cmp;
+#[cfg(target_family = "wasm")]
+use core::num::NonZeroUsize;
 use core::ptr;
 use sys::System;
 
@@ -96,6 +98,15 @@ impl Dlmalloc<System> {
     /// Creates a new instance of an allocator
     pub const fn new() -> Dlmalloc<System> {
         Dlmalloc(dlmalloc::Dlmalloc::new(System::new()))
+    }
+
+    /// Creates an instance that takes ownership and uses the Wasm memory pages
+    /// from `page_offset` to `memory.size`.
+    #[cfg(target_family = "wasm")]
+    pub const fn with_page_offset(page_offset: NonZeroUsize) -> Dlmalloc<System> {
+        Dlmalloc(dlmalloc::Dlmalloc::new(System::with_page_offset(
+            page_offset,
+        )))
     }
 }
 

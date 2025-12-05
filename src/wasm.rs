@@ -3,23 +3,67 @@ use crate::Allocator;
 use core::arch::wasm32 as wasm;
 #[cfg(target_arch = "wasm64")]
 use core::arch::wasm64 as wasm;
+use core::cell::Cell;
+use core::num::NonZeroUsize;
 use core::ptr;
 
 /// System setting for Wasm
 pub struct System {
-    _priv: (),
+    /// Invariant: If not `None`, `page_offset <= memory.size`
+    page_offset: Cell<Option<NonZeroUsize>>,
 }
 
 impl System {
     pub const fn new() -> System {
-        System { _priv: () }
+        System {
+            page_offset: Cell::new(None),
+        }
+    }
+
+    /// Creates an instance that takes ownership and uses the Wasm memory pages
+    /// from `page_offset` to `memory.size`.
+    pub const fn with_page_offset(page_offset: NonZeroUsize) -> System {
+        System {
+            page_offset: Cell::new(Some(page_offset)),
+        }
+    }
+
+    /// Just like `memory.grow`, but makes use of preallocated capacity if
+    /// available.
+    fn grow_internal(&self, pages: usize) -> usize {
+        // When `page_offset` is `None`, there is no preallocated capacity
+        // available or left.
+        let Some(page_offset) = self.page_offset.get() else {
+            return wasm::memory_grow(0, pages);
+        };
+
+        let real_size = wasm::memory_size(0);
+        let remaining = real_size - page_offset.get();
+
+        // If we still have enough capacity just return it.
+        if pages <= remaining {
+            self.page_offset
+                .set(Some(page_offset.saturating_add(pages)));
+        } else {
+            // We've exhausted the pre-allocated capacity, so disable the
+            // preallocated code path going forward.
+            self.page_offset.set(None);
+
+            // If we don't have enough capacity, grow by what's missing.
+            let prev = wasm::memory_grow(0, pages - remaining);
+            if prev == usize::max_value() {
+                return prev;
+            }
+        }
+
+        page_offset.get()
     }
 }
 
 unsafe impl Allocator for System {
     fn alloc(&self, size: usize) -> (*mut u8, usize, u32) {
         let pages = size.div_ceil(self.page_size());
-        let prev = wasm::memory_grow(0, pages);
+        let prev = self.grow_internal(pages);
 
         // If the allocation failed, meaning `prev` is -1 or
         // `usize::max_value()`, then return null.
